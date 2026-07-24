@@ -360,4 +360,328 @@ document.addEventListener('DOMContentLoaded', () => {
     if (retryBtn) retryBtn.addEventListener('click', fetchSheetData);
 
     fetchSheetData();
+
+    // ----------------------------------------------------
+    // RAW SHEET DATA FORMATTER FEATURE
+    // ----------------------------------------------------
+    const rawDataInput = document.getElementById('raw-data-input');
+    const formatBtn = document.getElementById('format-btn');
+    const copyTsvBtn = document.getElementById('copy-tsv-btn');
+    const clearFormatterBtn = document.getElementById('clear-formatter-btn');
+    const formatterFeedback = document.getElementById('formatter-feedback');
+    const formatterPreviewBox = document.getElementById('formatter-preview-container');
+    const formattedTableBody = document.getElementById('formatted-table-body');
+    const parsedCountSpan = document.getElementById('parsed-count');
+
+    let currentParsedRows = [];
+
+    function getFormattedTodayDate() {
+        const d = new Date();
+        return `${d.getMonth() + 1}/${d.getDate()}/${d.getFullYear()}`;
+    }
+
+    if (formatBtn) {
+        formatBtn.addEventListener('click', () => {
+            const rawText = rawDataInput.value;
+            if (!rawText || !rawText.trim()) {
+                showFormatterFeedback('Please paste some raw unformatted data first.', 'error');
+                return;
+            }
+
+            currentParsedRows = parseRawSheetData(rawText);
+
+            if (currentParsedRows.length === 0) {
+                showFormatterFeedback('Unable to parse incident records from the provided input.', 'error');
+                formatterPreviewBox.classList.add('hidden');
+                copyTsvBtn.disabled = true;
+                return;
+            }
+
+            renderFormattedPreviewTable(currentParsedRows);
+            showFormatterFeedback(`Successfully formatted ${currentParsedRows.length} incident record(s) for Web Microsoft Sheet!`, 'success');
+            formatterPreviewBox.classList.remove('hidden');
+            copyTsvBtn.disabled = false;
+        });
+    }
+
+    if (copyTsvBtn) {
+        copyTsvBtn.addEventListener('click', async () => {
+            if (currentParsedRows.length === 0) return;
+
+            // Generate Tab-Separated Values (TSV) string
+            // Columns: Date \t Shift \t Number \t State \t Priority \t Assignment group \t Assigned to \t Jurisdictions \t Opened by
+            const tsvLines = currentParsedRows.map(row => [
+                row.date || '',
+                row.shift || '',
+                row.number || '',
+                row.state || '',
+                row.priority || '',
+                row.assignmentGroup || '',
+                row.assignedTo || '',
+                row.jurisdictions || '',
+                row.openedBy || ''
+            ].join('\t'));
+
+            const tsvText = tsvLines.join('\n');
+
+            try {
+                await navigator.clipboard.writeText(tsvText);
+                showFormatterFeedback('✓ Formatted TSV data copied to clipboard! Ready to paste into Web Microsoft Excel.', 'success');
+            } catch (err) {
+                // Fallback for older browsers or permission issues
+                const textArea = document.createElement('textarea');
+                textArea.value = tsvText;
+                document.body.appendChild(textArea);
+                textArea.select();
+                document.execCommand('copy');
+                document.body.removeChild(textArea);
+                showFormatterFeedback('✓ Formatted TSV data copied to clipboard! Ready to paste into Web Microsoft Excel.', 'success');
+            }
+        });
+    }
+
+    if (clearFormatterBtn) {
+        clearFormatterBtn.addEventListener('click', () => {
+            rawDataInput.value = '';
+            currentParsedRows = [];
+            formatterPreviewBox.classList.add('hidden');
+            formattedTableBody.innerHTML = '';
+            copyTsvBtn.disabled = true;
+            clearFormatterFeedback();
+        });
+    }
+
+    function showFormatterFeedback(message, type) {
+        if (!formatterFeedback) return;
+        formatterFeedback.innerHTML = `
+            <svg style="width: 14px; height: 14px; flex-shrink: 0;" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                ${type === 'success' ? '<polyline points="20 6 9 17 4 12"></polyline>' : '<circle cx="12" cy="12" r="10"></circle><line x1="12" y1="8" x2="12" y2="12"></line><line x1="12" y1="16" x2="12.01" y2="16"></line>'}
+            </svg>
+            <span>${escapeHtml(message)}</span>
+        `;
+        formatterFeedback.className = `form-feedback ${type}`;
+    }
+
+    function clearFormatterFeedback() {
+        if (!formatterFeedback) return;
+        formatterFeedback.innerHTML = '';
+        formatterFeedback.className = 'form-feedback';
+    }
+
+    function renderFormattedPreviewTable(rows) {
+        if (!formattedTableBody) return;
+        formattedTableBody.innerHTML = '';
+        parsedCountSpan.textContent = rows.length;
+
+        rows.forEach(row => {
+            const tr = document.createElement('tr');
+            tr.innerHTML = `
+                <td>${escapeHtml(row.date || '')}</td>
+                <td>${escapeHtml(row.shift || '')}</td>
+                <td><strong>${escapeHtml(row.number || '')}</strong></td>
+                <td>${escapeHtml(row.state || '')}</td>
+                <td>${escapeHtml(row.priority || '')}</td>
+                <td>${escapeHtml(row.assignmentGroup || '')}</td>
+                <td>${escapeHtml(row.assignedTo || '')}</td>
+                <td>${escapeHtml(row.jurisdictions || '')}</td>
+                <td>${escapeHtml(row.openedBy || '')}</td>
+            `;
+            formattedTableBody.appendChild(tr);
+        });
+    }
+
+    /**
+     * Intelligent Parser for Raw Sheet Data
+     */
+    function parseRawSheetData(rawText) {
+        let activeShift = '';
+        const rows = [];
+        const todayDate = getFormattedTodayDate();
+
+        // Check if raw text has Shift prefix at start, e.g. "Shift 3 \tINC..."
+        const leadingShiftMatch = rawText.match(/^(Shift\s*\d+)/i);
+        if (leadingShiftMatch) {
+            activeShift = leadingShiftMatch[1].trim();
+        }
+
+        // Split text by lines first
+        const rawLines = rawText.split(/\r?\n/).filter(line => line.trim().length > 0);
+
+        // Process each line (or single line with multiple concatenated tickets)
+        rawLines.forEach(line => {
+            // Check if line contains multiple "INC..." patterns concatenated without newlines
+            const incRegex = /(Shift\s*\d+)?\s*(INC\d+)/gi;
+            const matches = [...line.matchAll(incRegex)];
+
+            if (matches.length > 1) {
+                // Split string at each INC ticket boundary
+                const incIndices = matches.map(m => m.index);
+                for (let i = 0; i < matches.length; i++) {
+                    const start = incIndices[i];
+                    const end = (i + 1 < matches.length) ? incIndices[i + 1] : line.length;
+                    const chunk = line.substring(start, end).trim();
+
+                    // Check if chunk contains a shift update
+                    const chunkShiftMatch = chunk.match(/^(Shift\s*\d+)/i);
+                    if (chunkShiftMatch) {
+                        activeShift = chunkShiftMatch[1].trim();
+                    }
+
+                    const parsedRow = parseSingleIncidentChunk(chunk, activeShift);
+                    if (parsedRow) {
+                        if (parsedRow.shift) activeShift = parsedRow.shift;
+                        rows.push(parsedRow);
+                    }
+                }
+            } else {
+                // Line either contains 1 INC ticket or tab-separated fields
+                const chunkShiftMatch = line.match(/^(Shift\s*\d+)/i);
+                if (chunkShiftMatch) {
+                    activeShift = chunkShiftMatch[1].trim();
+                }
+
+                const parsedRow = parseSingleIncidentChunk(line, activeShift);
+                if (parsedRow) {
+                    if (parsedRow.shift) activeShift = parsedRow.shift;
+                    rows.push(parsedRow);
+                }
+            }
+        });
+
+        // MERGED CELL COMPATIBILITY FOR EXCEL WEB:
+        // Set date ONLY on the 1st row of the batch, keep date empty for rows 2+
+        if (rows.length > 0) {
+            rows[0].date = rows[0].date || todayDate;
+            for (let r = 1; r < rows.length; r++) {
+                rows[r].date = '';
+            }
+        }
+
+        return rows;
+    }
+
+    function parseSingleIncidentChunk(chunkStr, currentShift) {
+        if (!chunkStr || !chunkStr.trim()) return null;
+
+        // Split by tabs (\t) primarily, or multiple spaces if tab isn't present
+        let tokens = [];
+        if (chunkStr.includes('\t')) {
+            tokens = chunkStr.split('\t').map(t => t.trim());
+        } else {
+            // Split by 2 or more spaces or tabs
+            tokens = chunkStr.split(/\s{2,}/).map(t => t.trim());
+        }
+
+        // Clean up empty tokens at front/end if needed, keeping inner empty strings
+        tokens = tokens.filter(t => t.length > 0 || tokens.length > 5);
+
+        if (tokens.length === 0) return null;
+
+        let date = '';
+        let shift = currentShift || '';
+        let number = '';
+        let state = '';
+        let priority = '';
+        let assignmentGroup = '';
+        let assignedTo = '';
+        let jurisdictions = '';
+        let openedBy = '';
+
+        // Check if token[0] is Shift
+        let tokenOffset = 0;
+        if (/^Shift\s*\d+/i.test(tokens[0])) {
+            shift = tokens[0];
+            tokenOffset = 1;
+        }
+
+        // Look for Incident Number (INC...)
+        let incIdx = tokens.findIndex((t, idx) => idx >= tokenOffset && /^INC\d+/i.test(t));
+
+        if (incIdx !== -1) {
+            number = tokens[incIdx];
+
+            // Fields following INC ticket:
+            // Remaining tokens after incIdx: [State, Priority, Assignment group, Assigned to, Jurisdictions, Opened by]
+            const remTokens = tokens.slice(incIdx + 1);
+
+            if (remTokens.length >= 6) {
+                state = remTokens[0];
+                priority = remTokens[1];
+                assignmentGroup = remTokens[2];
+                assignedTo = remTokens[3];
+                jurisdictions = remTokens[4];
+                openedBy = remTokens[5];
+            } else if (remTokens.length === 5) {
+                // If 5 tokens: State, Priority, Assignment group, Jurisdictions, Opened by (Assigned to is empty)
+                state = remTokens[0];
+                priority = remTokens[1];
+                assignmentGroup = remTokens[2];
+                
+                // Determine if remTokens[3] is Jurisdictions (e.g. DEM, DEC, DEP, DEF) or Assigned to
+                if (/^(DEM|DEC|DEP|DEF)$/i.test(remTokens[3])) {
+                    assignedTo = '';
+                    jurisdictions = remTokens[3];
+                    openedBy = remTokens[4] || '';
+                } else {
+                    assignedTo = remTokens[3];
+                    jurisdictions = remTokens[4] || '';
+                    openedBy = remTokens[5] || '';
+                }
+            } else if (remTokens.length > 0) {
+                // Partial tokens mapping
+                state = remTokens[0] || '';
+                priority = remTokens[1] || '';
+                assignmentGroup = remTokens[2] || '';
+                if (remTokens[3]) {
+                    if (/^(DEM|DEC|DEP|DEF)$/i.test(remTokens[3])) {
+                        jurisdictions = remTokens[3];
+                        openedBy = remTokens[4] || '';
+                    } else {
+                        assignedTo = remTokens[3];
+                        jurisdictions = remTokens[4] || '';
+                        openedBy = remTokens[5] || '';
+                    }
+                }
+            }
+        } else {
+            // Fallback token position assignment if no explicit INC prefix found
+            if (tokens.length >= 7) {
+                number = tokens[0];
+                state = tokens[1];
+                priority = tokens[2];
+                assignmentGroup = tokens[3];
+                assignedTo = tokens[4];
+                jurisdictions = tokens[5];
+                openedBy = tokens[6];
+            } else {
+                number = tokens[0] || '';
+                state = tokens[1] || '';
+                priority = tokens[2] || '';
+                assignmentGroup = tokens.slice(3).join(' ');
+            }
+        }
+
+        // Clean up trailing ticket numbers or shift names attached to openedBy
+        if (openedBy) {
+            // e.g. "Vishal INC5305567" -> openedBy = "Vishal", next INC handled separately
+            const openedByIncMatch = openedBy.match(/^(.*?)\s*(Shift\s*\d+)?\s*(INC\d+)/i);
+            if (openedByIncMatch) {
+                openedBy = openedByIncMatch[1].trim();
+            }
+        }
+
+        return {
+            date,
+            shift,
+            number,
+            state,
+            priority,
+            assignmentGroup,
+            assignedTo,
+            jurisdictions,
+            openedBy
+        };
+    }
 });
+
+
